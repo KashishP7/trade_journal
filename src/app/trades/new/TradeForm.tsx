@@ -269,23 +269,6 @@ function TradeForm() {
         <Section title="Context">
           <ChoiceGroup legend="Setup" options={setups} value={setup} onChange={setSetup} />
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <TextField
-              id="setupNote"
-              label="Setup note (optional)"
-              placeholder="15M level, swept the low first"
-              value={setupNote}
-              onChange={setSetupNote}
-            />
-            <TextField
-              id="entryType"
-              label="Entry type (optional)"
-              placeholder="5M engulfing"
-              value={entryType}
-              onChange={setEntryType}
-            />
-          </div>
-
           <ChoiceGroup
             legend="Emotion before (optional, tap again to clear)"
             options={emotions}
@@ -293,24 +276,41 @@ function TradeForm() {
             onChange={(id) => setEmotion((current) => (current === id ? null : id))}
           />
 
+          {/* Collapsed, but the fields stay mounted so typed values are kept and saved. */}
           <details className="group rounded-xl border border-line">
             <summary className="flex cursor-pointer list-none items-center justify-between rounded-xl px-4 py-3 text-sm text-muted transition-colors hover:text-fg">
-              <span>Notes (optional)</span>
+              <span>More details (optional)</span>
               <span aria-hidden className="transition-transform duration-150 group-open:rotate-90">
                 ›
               </span>
             </summary>
-            <div className="px-4 pb-4">
-              <label htmlFor="notes" className="sr-only">
-                Notes
-              </label>
-              <textarea
-                id="notes"
-                rows={4}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                className={`${inputClass} h-auto py-3`}
-              />
+            <div className="space-y-4 px-4 pb-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <TextField
+                  id="setupNote"
+                  label="Setup note"
+                  placeholder="15M level, swept the low first"
+                  value={setupNote}
+                  onChange={setSetupNote}
+                />
+                <TextField
+                  id="entryType"
+                  label="Entry type"
+                  placeholder="5M engulfing"
+                  value={entryType}
+                  onChange={setEntryType}
+                />
+              </div>
+              <div>
+                <Label htmlFor="notes">Notes</Label>
+                <textarea
+                  id="notes"
+                  rows={4}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className={`${inputClass} h-auto py-3`}
+                />
+              </div>
             </div>
           </details>
         </Section>
