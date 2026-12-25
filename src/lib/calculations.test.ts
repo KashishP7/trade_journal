@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkSl, getPips, getPnl, getTradePlan, getTradeResult } from "./calculations";
+import { checkSl, getOutcome, getPips, getPnl, getTotals, getTradePlan, getTradeResult } from "./calculations";
 
 describe("getPips", () => {
   it("returns distance in pips", () => {
@@ -116,5 +116,76 @@ describe("getTradeResult", () => {
 
   it("throws when SL is on the wrong side of entry", () => {
     expect(() => getTradeResult({ ...trade, stopLoss: 3635, exit: 3640 })).toThrow(/Stop loss .* wrong side/);
+  });
+});
+
+describe("closing a trade: getTradeResult + getOutcome", () => {
+  const long = { direction: "long", entry: 3640, stopLoss: 3638, lot: 0.1 } as const;
+
+  function close(input: Parameters<typeof getTradeResult>[0]) {
+    const result = getTradeResult(input);
+    return { ...result, outcome: getOutcome(result.pnlUsd) };
+  }
+
+  it("long 3640, SL 3638, close 3644: 40 pips, 2R, $40, profit", () => {
+    expect(close({ ...long, exit: 3644 })).toEqual({ pips: 40, r: 2, pnlUsd: 40, outcome: "profit" });
+  });
+
+  it("close 3638: -20 pips, -1R, -$20, loss", () => {
+    expect(close({ ...long, exit: 3638 })).toEqual({ pips: -20, r: -1, pnlUsd: -20, outcome: "loss" });
+  });
+
+  it("close 3640: 0 pips, 0R, $0, breakeven", () => {
+    const result = close({ ...long, exit: 3640 });
+    expect(result).toEqual({ pips: 0, r: 0, pnlUsd: 0, outcome: "breakeven" });
+    expect(Object.is(result.pnlUsd, 0)).toBe(true);
+  });
+
+  it("partial 3642, close 3644: 30 pips, 1.5R, $30, profit", () => {
+    expect(close({ ...long, exit: 3644, partialPrice: 3642 })).toEqual({
+      pips: 30,
+      r: 1.5,
+      pnlUsd: 30,
+      outcome: "profit",
+    });
+  });
+
+  it("partial 3642, close 3638: 0 pips, 0R, $0, breakeven", () => {
+    expect(close({ ...long, exit: 3638, partialPrice: 3642 })).toEqual({
+      pips: 0,
+      r: 0,
+      pnlUsd: 0,
+      outcome: "breakeven",
+    });
+  });
+
+  it("short 3630, SL 3632, close 3628.50: 15 pips, 0.75R, $15, profit", () => {
+    expect(close({ direction: "short", entry: 3630, stopLoss: 3632, lot: 0.1, exit: 3628.5 })).toEqual({
+      pips: 15,
+      r: 0.75,
+      pnlUsd: 15,
+      outcome: "profit",
+    });
+  });
+});
+
+describe("getOutcome", () => {
+  it("ignores float noise below a cent", () => {
+    expect(getOutcome(0.004)).toBe("breakeven");
+    expect(getOutcome(-0.004)).toBe("breakeven");
+    expect(getOutcome(0.01)).toBe("profit");
+    expect(getOutcome(-0.01)).toBe("loss");
+  });
+});
+
+describe("getTotals", () => {
+  it("sums P&L and R, rounded, never -0", () => {
+    expect(getTotals([])).toEqual({ pnlUsd: 0, r: 0 });
+    expect(getTotals([{ pnlUsd: 40, r: 2 }, { pnlUsd: -20, r: -1 }, { pnlUsd: 0.1, r: 0.2 }])).toEqual({
+      pnlUsd: 20.1,
+      r: 1.2,
+    });
+    const flat = getTotals([{ pnlUsd: 20, r: 1 }, { pnlUsd: -20, r: -1 }]);
+    expect(Object.is(flat.pnlUsd, 0) && Object.is(flat.r, 0)).toBe(true);
   });
 });

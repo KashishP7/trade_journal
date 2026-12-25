@@ -45,6 +45,14 @@ export const rules = [
 
 export type RuleId = (typeof rules)[number]["id"];
 
+// Rules checked when I close a trade. A broken one is added to the trade's broken rules.
+export const closeRules = [
+  { id: "stop_widened", label: "Kept my original stop (didn't widen it)" },
+] as const;
+
+// Execution grade when closing: how well I followed my plan, not whether it made money.
+export const grades = ["A", "B", "C", "D"] as const;
+
 export const setups = [
   { id: "sbr_rbs", label: "SBR/RBS" },
   { id: "qml", label: "QML" },

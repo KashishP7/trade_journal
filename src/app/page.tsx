@@ -1,12 +1,20 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { emotions, setups } from "@/config/trading";
-import { getTradePlan, type Direction } from "@/lib/calculations";
-import { formatLot, formatPips, formatPrice, formatRr } from "@/lib/format";
+import { getOutcome, getTotals, getTradePlan, type Direction, type Outcome } from "@/lib/calculations";
+import {
+  formatLot,
+  formatPips,
+  formatPrice,
+  formatRr,
+  formatSignedR,
+  formatSignedUsd,
+  formatSignedUsdShort,
+} from "@/lib/format";
 import { getSessionLabel } from "@/lib/session";
 import { getSupabase } from "@/lib/supabase";
 import LocalTime from "./LocalTime";
-import { brokenBadge, card, neutralBadge, primaryButton, validBadge } from "./ui";
+import { brokenBadge, card, neutralBadge, primaryButton, secondaryButton, validBadge } from "./ui";
 
 type TradeRow = {
   id: string;
@@ -21,40 +29,61 @@ type TradeRow = {
   emotion_before: string | null;
   is_valid: boolean;
   status: "open" | "closed";
+  pnl_usd: number | null;
+  result_r: number | null;
+  grade: string | null;
+  partial_taken: boolean;
 };
 
-type TradeView = TradeRow & { slPips: number | null; rr: number | null };
+type Plan = { slPips: number; rr: number; riskUsd: number; rewardUsd: number };
+type Closed = { pnlUsd: number; r: number; outcome: Outcome };
+type TradeView = TradeRow & { plan: Plan | null; closed: Closed | null };
+
+const toNumber = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 async function loadTrades(): Promise<{ ok: true; trades: TradeView[] } | { ok: false; message: string }> {
   try {
     const { data, error } = await getSupabase()
       .from("trades")
-      .select("id, opened_at, direction, entry, stop_loss, take_profit, lot, session, setup, emotion_before, is_valid, status")
+      .select(
+        "id, opened_at, direction, entry, stop_loss, take_profit, lot, session, setup, emotion_before, " +
+          "is_valid, status, pnl_usd, result_r, grade, partial_taken",
+      )
       .order("opened_at", { ascending: false })
       .order("created_at", { ascending: false });
     if (error) return { ok: false, message: error.message };
 
-    const trades = (data ?? []).map((raw) => {
+    const trades = ((data ?? []) as unknown as TradeRow[]).map((raw): TradeView => {
       // numeric columns can arrive as strings
       const row: TradeRow = {
-        ...(raw as TradeRow),
+        ...raw,
         entry: Number(raw.entry),
         stop_loss: Number(raw.stop_loss),
         take_profit: Number(raw.take_profit),
         lot: Number(raw.lot),
+        pnl_usd: toNumber(raw.pnl_usd),
+        result_r: toNumber(raw.result_r),
       };
+
+      let plan: Plan | null = null;
       try {
-        const plan = getTradePlan({
+        plan = getTradePlan({
           direction: row.direction,
           entry: row.entry,
           stopLoss: row.stop_loss,
           takeProfit: row.take_profit,
           lot: row.lot,
         });
-        return { ...row, slPips: plan.slPips, rr: plan.rr };
       } catch {
-        return { ...row, slPips: null, rr: null };
+        // shown as dashes
       }
+
+      const closed =
+        row.status === "closed" && row.pnl_usd !== null && row.result_r !== null
+          ? { pnlUsd: row.pnl_usd, r: row.result_r, outcome: getOutcome(row.pnl_usd) }
+          : null;
+
+      return { ...row, plan, closed };
     });
     return { ok: true, trades };
   } catch (e) {
@@ -66,7 +95,11 @@ async function loadTrades(): Promise<{ ok: true; trades: TradeView[] } | { ok: f
 const emotionLabel = (id: string | null) => (id ? (emotions.find((e) => e.id === id)?.label ?? id) : "—");
 const setupLabel = (id: string | null) => (id ? (setups.find((x) => x.id === id)?.label ?? id) : "—");
 const directionLabel = (d: Direction) => (d === "long" ? "Long" : "Short");
-const num = (v: number | null, f: (n: number) => string) => (v === null ? "—" : f(v));
+const num = (v: number | null | undefined, f: (n: number) => string) =>
+  v === null || v === undefined ? "—" : f(v);
+
+const outcomeText: Record<Outcome, string> = { profit: "Profit", loss: "Loss", breakeven: "Breakeven" };
+const outcomeColor: Record<Outcome, string> = { profit: "text-profit", loss: "text-loss", breakeven: "text-fg" };
 
 export default async function Home() {
   await connection(); // read the database on every request, not at build time
@@ -99,6 +132,7 @@ export default async function Home() {
         </div>
       ) : (
         <>
+          <Totals trades={result.trades} />
           <TradesTable trades={result.trades} />
           <TradeCards trades={result.trades} />
         </>
@@ -107,65 +141,124 @@ export default async function Home() {
   );
 }
 
-function StatusBadges({ trade }: { trade: TradeView }) {
+function Totals({ trades }: { trades: TradeView[] }) {
+  const closed = trades.flatMap((t) => (t.closed ? [t.closed] : []));
+  const totals = getTotals(closed);
+  const pnlColor = outcomeColor[getOutcome(totals.pnlUsd)];
+  const rColor = totals.r > 0 ? "text-profit" : totals.r < 0 ? "text-loss" : "text-fg";
   return (
-    <>
-      <span className={trade.is_valid ? validBadge : brokenBadge}>{trade.is_valid ? "Valid" : "Rule broken"}</span>
-      <span className={neutralBadge}>{trade.status === "open" ? "Open" : "Closed"}</span>
-    </>
+    <div className={`${card} mb-4 flex flex-wrap items-end gap-x-10 gap-y-4 p-5`}>
+      <div>
+        <p className="text-xs text-muted">Total P&amp;L</p>
+        <p className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${pnlColor}`}>
+          {formatSignedUsd(totals.pnlUsd)}
+        </p>
+      </div>
+      <div>
+        <p className="text-xs text-muted">Total R</p>
+        <p className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${rColor}`}>{formatSignedR(totals.r)}</p>
+      </div>
+      <p className="text-sm text-muted">
+        {closed.length} closed {closed.length === 1 ? "trade" : "trades"}
+      </p>
+    </div>
+  );
+}
+
+function RulesBadge({ trade }: { trade: TradeView }) {
+  return (
+    <span className={trade.is_valid ? validBadge : brokenBadge}>{trade.is_valid ? "Valid" : "Rule broken"}</span>
+  );
+}
+
+function CloseButton({ id }: { id: string }) {
+  return (
+    <Link href={`/trades/${id}/close`} className={`${secondaryButton} h-8`}>
+      Close
+    </Link>
+  );
+}
+
+/** P&L block: risk/target + Close for open trades, the result for closed ones. */
+function PnL({ trade, align = "right" }: { trade: TradeView; align?: "left" | "right" }) {
+  const justify = align === "right" ? "justify-end text-right" : "justify-start text-left";
+  if (trade.status === "open") {
+    return (
+      <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 ${justify}`}>
+        <span className="font-mono text-xs text-muted tabular-nums">
+          {trade.plan
+            ? `Risk ${formatSignedUsdShort(-trade.plan.riskUsd)} / Target ${formatSignedUsdShort(trade.plan.rewardUsd)}`
+            : "—"}
+        </span>
+        <CloseButton id={trade.id} />
+      </div>
+    );
+  }
+  if (!trade.closed) return <span className="text-muted">—</span>;
+  const { outcome, pnlUsd, r } = trade.closed;
+  return (
+    <div className={align === "right" ? "text-right" : "text-left"}>
+      <p className={`font-mono font-semibold whitespace-nowrap tabular-nums ${outcomeColor[outcome]}`}>
+        {outcomeText[outcome]} {formatSignedUsd(pnlUsd)}
+      </p>
+      <div className={`mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted ${justify}`}>
+        <span className="font-mono tabular-nums">{formatSignedR(r)}</span>
+        {trade.grade && <span>· Grade {trade.grade}</span>}
+        {trade.partial_taken && <span className={neutralBadge}>Partial</span>}
+      </div>
+    </div>
   );
 }
 
 function TradesTable({ trades }: { trades: TradeView[] }) {
-  const th = "px-4 py-3 text-left text-xs font-medium text-muted whitespace-nowrap";
+  const th = "px-3 py-3 text-left text-xs font-medium text-muted whitespace-nowrap";
   const thNum = `${th} text-right`;
-  const td = "px-4 py-4 whitespace-nowrap";
-  const tdNum = `${td} text-right font-mono tabular-nums`;
+  const td = "px-3 py-4 align-top";
+  const tdNum = `${td} text-right font-mono tabular-nums whitespace-nowrap`;
+  const sub = "mt-1 text-xs text-muted";
   return (
-    <div className={`${card} hidden overflow-x-auto md:block`}>
+    <div className={`${card} hidden lg:block`}>
       <table className="w-full text-sm">
         <thead className="border-b border-line">
           <tr>
             <th className={th}>Date</th>
-            <th className={th}>Direction</th>
+            <th className={th}>Trade</th>
             <th className={thNum}>Entry</th>
-            <th className={thNum}>SL</th>
-            <th className={thNum}>TP</th>
             <th className={thNum}>Lot</th>
             <th className={thNum}>SL pips</th>
             <th className={thNum}>RR</th>
-            <th className={th}>Session</th>
-            <th className={th}>Setup</th>
             <th className={th}>Emotion</th>
-            <th className={th}>Status</th>
+            <th className={th}>Rules</th>
+            <th className={thNum}>P&amp;L</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-line">
           {trades.map((t) => (
             <tr key={t.id} className="transition-colors duration-150 hover:bg-card-hover">
-              <td className={`${td} text-muted`}>
-                <LocalTime iso={t.opened_at} />
+              <td className={td}>
+                <p className="text-muted">
+                  <LocalTime iso={t.opened_at} />
+                </p>
+                <p className={sub}>{getSessionLabel(t.session)}</p>
               </td>
               <td className={td}>
                 <span className={neutralBadge}>{directionLabel(t.direction)}</span>
+                <p className={sub}>{setupLabel(t.setup)}</p>
               </td>
-              <td className={tdNum}>{formatPrice(t.entry)}</td>
-              <td className={tdNum}>{formatPrice(t.stop_loss)}</td>
-              <td className={tdNum}>{formatPrice(t.take_profit)}</td>
+              <td className={tdNum}>
+                <p>{formatPrice(t.entry)}</p>
+                <p className={sub}>SL {formatPrice(t.stop_loss)}</p>
+                <p className="text-xs text-muted">TP {formatPrice(t.take_profit)}</p>
+              </td>
               <td className={tdNum}>{formatLot(t.lot)}</td>
-              <td className={tdNum}>{num(t.slPips, formatPips)}</td>
-              <td className={tdNum}>{num(t.rr, formatRr)}</td>
-              <td className={td}>
-                <span className={neutralBadge}>{getSessionLabel(t.session)}</span>
-              </td>
-              <td className={td}>
-                {t.setup ? <span className={neutralBadge}>{setupLabel(t.setup)}</span> : <span className="text-muted">—</span>}
-              </td>
+              <td className={tdNum}>{num(t.plan?.slPips, formatPips)}</td>
+              <td className={tdNum}>{num(t.plan?.rr, formatRr)}</td>
               <td className={td}>{emotionLabel(t.emotion_before)}</td>
               <td className={td}>
-                <div className="flex gap-1.5">
-                  <StatusBadges trade={t} />
-                </div>
+                <RulesBadge trade={t} />
+              </td>
+              <td className={td}>
+                <PnL trade={t} />
               </td>
             </tr>
           ))}
@@ -177,38 +270,38 @@ function TradesTable({ trades }: { trades: TradeView[] }) {
 
 function TradeCards({ trades }: { trades: TradeView[] }) {
   return (
-    <ul className="space-y-3 md:hidden">
+    <ul className="space-y-3 lg:hidden">
       {trades.map((t) => (
         <li key={t.id} className={`${card} p-4`}>
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-wrap gap-1.5">
               <span className={neutralBadge}>{directionLabel(t.direction)}</span>
               <span className={neutralBadge}>{getSessionLabel(t.session)}</span>
+              <RulesBadge trade={t} />
             </div>
             <p className="shrink-0 text-xs text-muted">
               <LocalTime iso={t.opened_at} />
             </p>
           </div>
 
-          <dl className="mt-4 grid grid-cols-3 gap-3">
-            <CardStat label="SL pips" value={num(t.slPips, formatPips)} big />
-            <CardStat label="RR" value={num(t.rr, formatRr)} big />
+          <div className="mt-4">
+            <PnL trade={t} align="left" />
+          </div>
+
+          <dl className="mt-4 grid grid-cols-3 gap-3 border-t border-line pt-4">
+            <CardStat label="SL pips" value={num(t.plan?.slPips, formatPips)} big />
+            <CardStat label="RR" value={num(t.plan?.rr, formatRr)} big />
             <CardStat label="Lot" value={formatLot(t.lot)} big />
             <CardStat label="Entry" value={formatPrice(t.entry)} />
             <CardStat label="SL" value={formatPrice(t.stop_loss)} />
             <CardStat label="TP" value={formatPrice(t.take_profit)} />
           </dl>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-            <p className="text-sm text-muted">
-              <span className="text-xs">Setup</span> {setupLabel(t.setup)}
-              <span className="mx-2 text-line">·</span>
-              <span className="text-xs">Emotion</span> {emotionLabel(t.emotion_before)}
-            </p>
-            <div className="flex gap-1.5">
-              <StatusBadges trade={t} />
-            </div>
-          </div>
+          <p className="mt-4 border-t border-line pt-3 text-sm text-muted">
+            <span className="text-xs">Setup</span> {setupLabel(t.setup)}
+            <span className="mx-2 text-line">·</span>
+            <span className="text-xs">Emotion</span> {emotionLabel(t.emotion_before)}
+          </p>
         </li>
       ))}
     </ul>

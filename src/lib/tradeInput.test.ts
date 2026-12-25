@@ -68,9 +68,9 @@ describe("tradeInputSchema", () => {
   });
 
   it("ignores extra fields like a browser-sent session, rule result or trade count", () => {
-    const parsed = tradeInputSchema.parse({ ...valid, session: "asia", brokenRules: [], earlierTradesToday: 0 });
+    const parsed = tradeInputSchema.parse({ ...valid, session: "asia", brokenRules: [], priorTradesToday: 0 });
     expect(parsed).not.toHaveProperty("session");
     expect(parsed).not.toHaveProperty("brokenRules");
-    expect(parsed).not.toHaveProperty("earlierTradesToday");
+    expect(parsed).not.toHaveProperty("priorTradesToday");
   });
 });

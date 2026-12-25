@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countEarlierSameDay, getJournalDay } from "./journalDay";
+import { countPriorSameDay, getJournalDay } from "./journalDay";
 
 describe("getJournalDay", () => {
   it("uses Toronto winter time (EST)", () => {
@@ -13,21 +13,25 @@ describe("getJournalDay", () => {
   });
 });
 
-describe("countEarlierSameDay", () => {
+describe("countPriorSameDay", () => {
   const openedAt = new Date("2026-01-15T15:00Z"); // 10:00 Toronto
 
-  it("counts only earlier trades on the same Toronto day", () => {
+  it("counts trades at or before the open time on the same Toronto day", () => {
     const others = [
       "2026-01-15T04:59Z", // Jan 14 in Toronto: other day
       "2026-01-15T05:00Z", // Jan 15, earlier: counts
       new Date("2026-01-15T14:59Z"), // Jan 15, earlier: counts
-      "2026-01-15T15:00Z", // same moment: not earlier
+      "2026-01-15T15:00Z", // same open time: counts
       "2026-01-15T16:00Z", // later: doesn't count
     ];
-    expect(countEarlierSameDay(openedAt, others)).toBe(2);
+    expect(countPriorSameDay(openedAt, others)).toBe(3);
+  });
+
+  it("counts two trades already saved at the same open time", () => {
+    expect(countPriorSameDay(openedAt, ["2026-01-15T15:00Z", "2026-01-15T15:00:00.000Z"])).toBe(2);
   });
 
   it("returns 0 with no other trades", () => {
-    expect(countEarlierSameDay(openedAt, [])).toBe(0);
+    expect(countPriorSameDay(openedAt, [])).toBe(0);
   });
 });

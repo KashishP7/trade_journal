@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { risk } from "../config/trading";
 import { getBrokenRules, getRuleLabel, manualRuleIds } from "./rules";
 
-const clean = { tickedRuleIds: manualRuleIds, lot: risk.normalLot, slPips: 20, earlierTradesToday: 0 };
+const clean = { tickedRuleIds: manualRuleIds, lot: risk.normalLot, slPips: 20, priorTradesToday: 0 };
 
 describe("getBrokenRules", () => {
   it("returns nothing for a clean trade", () => {
@@ -22,11 +22,11 @@ describe("getBrokenRules", () => {
     expect(getBrokenRules({ ...clean, lot: risk.normalLot + 0.01 })).toEqual(["normal_size"]);
   });
 
-  it("max_trades: 0 or 1 earlier trades is fine, 2 is broken", () => {
-    expect(getBrokenRules({ ...clean, earlierTradesToday: 0 })).toEqual([]);
-    expect(getBrokenRules({ ...clean, earlierTradesToday: 1 })).toEqual([]);
-    expect(getBrokenRules({ ...clean, earlierTradesToday: 2 })).toEqual(["max_trades"]);
-    expect(getBrokenRules({ ...clean, earlierTradesToday: 3 })).toEqual(["max_trades"]);
+  it("max_trades: 0 or 1 prior trades (same open time included) is fine, 2 is broken", () => {
+    expect(getBrokenRules({ ...clean, priorTradesToday: 0 })).toEqual([]);
+    expect(getBrokenRules({ ...clean, priorTradesToday: 1 })).toEqual([]);
+    expect(getBrokenRules({ ...clean, priorTradesToday: 2 })).toEqual(["max_trades"]);
+    expect(getBrokenRules({ ...clean, priorTradesToday: 3 })).toEqual(["max_trades"]);
   });
 
   it("every manual rule breaks when not ticked", () => {
@@ -39,7 +39,7 @@ describe("getBrokenRules", () => {
   });
 
   it("lists auto and manual breaks together, in config order", () => {
-    const broken = getBrokenRules({ slPips: 31, lot: risk.normalLot * 2, earlierTradesToday: 2, tickedRuleIds: [] });
+    const broken = getBrokenRules({ slPips: 31, lot: risk.normalLot * 2, priorTradesToday: 2, tickedRuleIds: [] });
     expect(broken).toEqual(["sl_limit", "normal_size", "max_trades", ...manualRuleIds]);
   });
 });

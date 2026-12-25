@@ -191,3 +191,26 @@ export function getTradeResult({
     pnlUsd: roundOut(pnl),
   };
 }
+
+export type Outcome = "profit" | "loss" | "breakeven";
+
+/** Profit, loss or breakeven from a result's dollar P&L (as returned by getTradeResult). */
+export function getOutcome(pnlUsd: number): Outcome {
+  assertFinite({ pnlUsd });
+  const rounded = roundOut(pnlUsd);
+  if (rounded > 0) return "profit";
+  if (rounded < 0) return "loss";
+  return "breakeven";
+}
+
+/** Total P&L and R across closed trades. */
+export function getTotals(results: readonly { pnlUsd: number; r: number }[]): { pnlUsd: number; r: number } {
+  let pnl = 0;
+  let r = 0;
+  for (const result of results) {
+    assertFinite({ pnlUsd: result.pnlUsd, r: result.r });
+    pnl += result.pnlUsd;
+    r += result.r;
+  }
+  return { pnlUsd: roundOut(pnl), r: roundOut(r) };
+}

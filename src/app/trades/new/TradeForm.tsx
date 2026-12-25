@@ -1,14 +1,15 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore, useTransition, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, useTransition, type FormEvent } from "react";
 import { emotions, risk, rules, setups } from "@/config/trading";
 import { checkSl, getPips, getTradePlan, type Direction, type SlStatus, type TradePlan } from "@/lib/calculations";
-import { formatPips, formatPrice, formatRr, formatUsd } from "@/lib/format";
+import { formatPips, formatPrice, formatRr, formatSignedUsd, formatUsd } from "@/lib/format";
 import { getJournalDay } from "@/lib/journalDay";
 import { getBrokenRules, getRuleLabel, isAutoRuleBroken, type AutoRuleId } from "@/lib/rules";
 import { getSession, getSessionLabel } from "@/lib/session";
+import { BigStat, ChoiceGroup, inputClass, Label, NumberField, parsePositive, Section, SmallStat, TextField } from "../../formParts";
 import { card, primaryButton } from "../../ui";
-import { createTrade, getEarlierTradesToday } from "./actions";
+import { createTrade, getPriorTradesToday } from "./actions";
 
 // ---------- helpers ----------
 
@@ -19,13 +20,6 @@ function toLocalInputValue(date: Date): string {
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
     `T${pad(date.getHours())}:${pad(date.getMinutes())}`
   );
-}
-
-/** Positive number, or null while the field is empty or half typed. */
-function parsePositive(text: string): number | null {
-  if (text.trim() === "") return null;
-  const n = Number(text);
-  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 /** datetime-local value (local time) to a Date, or null. */
@@ -40,7 +34,7 @@ const slStatusColor: Record<SlStatus, string> = { ok: "text-profit", warning: "t
 
 type AutoResult = { state: "pass" | "warning" | "broken" | "waiting" | "unknown"; detail?: string };
 
-/** Earlier trades that day, for the chosen time. `iso` says which time the answer is for. */
+/** Saved trades that day at or before the chosen time. `iso` says which time the answer is for. */
 type DayCount = { iso: string; count: number | null };
 
 const DAY_COUNT_DEBOUNCE_MS = 300;
@@ -101,7 +95,7 @@ function TradeForm() {
   const slStatus = slPips !== null && !levelError ? checkSl(slPips) : null;
   const session = openedDate ? getSession(openedDate) : null;
 
-  // ---- trades already opened earlier that day (asked from the server, which re-checks on save) ----
+  // ---- trades already saved that day at or before this time (asked from the server, which re-checks on save) ----
   const openedIso = openedDate ? openedDate.toISOString() : null;
   useEffect(() => {
     if (!openedIso) return;
@@ -109,7 +103,7 @@ function TradeForm() {
     const timer = setTimeout(async () => {
       let count: number | null = null;
       try {
-        const result = await getEarlierTradesToday(openedIso);
+        const result = await getPriorTradesToday(openedIso);
         if (result.ok) count = result.count;
       } catch {
         // shown as "couldn't check"
@@ -123,26 +117,26 @@ function TradeForm() {
   }, [openedIso]);
 
   const dayCountReady = dayCount !== null && dayCount.iso === openedIso;
-  const earlierTradesToday = dayCountReady ? dayCount.count : null;
+  const priorTradesToday = dayCountReady ? dayCount.count : null;
   const dayWord = openedDate && getJournalDay(openedDate) === getJournalDay(new Date()) ? "today" : "that day";
 
   function autoResult(id: AutoRuleId): AutoResult {
     if (id === "max_trades") {
       if (!openedDate) return { state: "waiting" };
       if (!dayCountReady) return { state: "waiting", detail: "Checking…" };
-      if (earlierTradesToday === null) return { state: "unknown", detail: "Couldn't check, rechecked on save" };
-      const detail = `Trade ${earlierTradesToday + 1} of ${risk.maxTradesPerDay} ${dayWord}`;
-      return { state: isAutoRuleBroken(id, { slPips: 0, lot: 0, earlierTradesToday }) ? "broken" : "pass", detail };
+      if (priorTradesToday === null) return { state: "unknown", detail: "Couldn't check, rechecked on save" };
+      const detail = `Trade ${priorTradesToday + 1} of ${risk.maxTradesPerDay} ${dayWord}`;
+      return { state: isAutoRuleBroken(id, { slPips: 0, lot: 0, priorTradesToday }) ? "broken" : "pass", detail };
     }
     if (slPips === null || lotN === null || levelError) return { state: "waiting" };
-    const broken = isAutoRuleBroken(id, { slPips, lot: lotN, earlierTradesToday: 0 });
+    const broken = isAutoRuleBroken(id, { slPips, lot: lotN, priorTradesToday: 0 });
     if (broken) return { state: "broken" };
     return { state: id === "sl_limit" && slStatus === "warning" ? "warning" : "pass" };
   }
 
   const brokenRules =
-    plan && lotN !== null && earlierTradesToday !== null
-      ? getBrokenRules({ slPips: plan.slPips, lot: lotN, earlierTradesToday, tickedRuleIds: ticked })
+    plan && lotN !== null && priorTradesToday !== null
+      ? getBrokenRules({ slPips: plan.slPips, lot: lotN, priorTradesToday, tickedRuleIds: ticked })
       : null;
   const verdictWaitingText = !plan
     ? "Fill in direction, entry, SL, TP and lot to check your rules."
@@ -342,7 +336,13 @@ function TradeForm() {
         </p>
 
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line pt-4 text-sm">
-          <SmallStat label="$ reward">{plan ? formatUsd(plan.rewardUsd) : "—"}</SmallStat>
+          {/* Full position, no partial: the plan's reward and risk, signed */}
+          <SmallStat label="If TP hits">
+            {plan ? <span className="text-profit">{formatSignedUsd(plan.rewardUsd)}</span> : "—"}
+          </SmallStat>
+          <SmallStat label="If SL hits">
+            {plan ? <span className="text-loss">{formatSignedUsd(-plan.riskUsd)}</span> : "—"}
+          </SmallStat>
           <SmallStat label={`${risk.partialAtR}R partial`}>{plan ? formatPrice(plan.partialPrice) : "—"}</SmallStat>
           <SmallStat label="Session" mono={false}>
             {session ? getSessionLabel(session) : "—"}
@@ -373,125 +373,6 @@ function TradeForm() {
 }
 
 // ---------- small pieces ----------
-
-const inputClass =
-  "block h-12 w-full rounded-xl border border-line bg-field px-3 text-fg placeholder:text-muted/60 " +
-  "transition-colors duration-150 hover:border-muted/50 focus-visible:border-accent";
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className={`${card} space-y-5 p-5`}>
-      <h2 className="text-sm font-semibold tracking-wide text-muted uppercase">{title}</h2>
-      {children}
-    </section>
-  );
-}
-
-function Label({ htmlFor, children }: { htmlFor: string; children: ReactNode }) {
-  return (
-    <label htmlFor={htmlFor} className="mb-1.5 block text-xs font-medium text-muted">
-      {children}
-    </label>
-  );
-}
-
-function NumberField({
-  id,
-  label,
-  value,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  return (
-    <div>
-      <Label htmlFor={id}>{label}</Label>
-      <input
-        id={id}
-        type="text"
-        inputMode="decimal"
-        autoComplete="off"
-        value={value}
-        onChange={(e) => onChange(e.target.value.replace(",", "."))}
-        className={`${inputClass} font-mono text-lg`}
-      />
-    </div>
-  );
-}
-
-const SHORT_TEXT_MAX_LENGTH = 120; // matches the server's limit for one-line fields
-
-function TextField({
-  id,
-  label,
-  placeholder,
-  value,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  placeholder: string;
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  return (
-    <div>
-      <Label htmlFor={id}>{label}</Label>
-      <input
-        id={id}
-        type="text"
-        autoComplete="off"
-        maxLength={SHORT_TEXT_MAX_LENGTH}
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className={inputClass}
-      />
-    </div>
-  );
-}
-
-function ChoiceGroup({
-  legend,
-  options,
-  value,
-  onChange,
-}: {
-  legend: string;
-  options: readonly { id: string; label: string }[];
-  value: string | null;
-  onChange: (id: string) => void;
-}) {
-  return (
-    <fieldset>
-      <legend className="mb-2 text-xs font-medium text-muted">{legend}</legend>
-      <div className="flex flex-wrap gap-2">
-        {options.map((o) => {
-          const selected = value === o.id;
-          return (
-            <button
-              key={o.id}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => onChange(o.id)}
-              className={
-                "h-12 min-w-24 flex-1 rounded-xl border px-4 text-sm font-medium transition-colors duration-150 sm:flex-none " +
-                (selected
-                  ? "border-accent bg-accent/15 text-fg"
-                  : "border-line bg-field text-muted hover:border-muted/50 hover:text-fg")
-              }
-            >
-              {o.label}
-            </button>
-          );
-        })}
-      </div>
-    </fieldset>
-  );
-}
 
 function AutoRuleRow({ label, result }: { label: string; result: AutoResult }) {
   const text = {
@@ -525,24 +406,6 @@ function AutoRuleRow({ label, result }: { label: string; result: AutoResult }) {
           </>
         )}
       </span>
-    </div>
-  );
-}
-
-function BigStat({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-xs text-muted">{label}</p>
-      <p className="mt-1 truncate font-mono text-2xl font-semibold tabular-nums">{children}</p>
-    </div>
-  );
-}
-
-function SmallStat({ label, children, mono = true }: { label: string; children: ReactNode; mono?: boolean }) {
-  return (
-    <div>
-      <dt className="text-xs text-muted">{label}</dt>
-      <dd className={`mt-0.5 ${mono ? "font-mono tabular-nums" : ""}`}>{children}</dd>
     </div>
   );
 }

@@ -9,10 +9,10 @@ import { getBrokenRules } from "@/lib/rules";
 import { getSession } from "@/lib/session";
 import { getSupabase } from "@/lib/supabase";
 import { tradeInputSchema } from "@/lib/tradeInput";
-import { countEarlierTradesToday } from "@/lib/tradesToday";
+import { countPriorTradesToday } from "@/lib/tradesToday";
 
 export type CreateTradeResult = { ok: false; message: string; errors?: string[] };
-export type EarlierTradesResult = { ok: true; count: number } | { ok: false };
+export type PriorTradesResult = { ok: true; count: number } | { ok: false };
 
 /**
  * Saves a new trade. Everything derived (session, SL pips, trades that day, broken rules) is
@@ -41,11 +41,11 @@ export async function createTrade(input: unknown): Promise<CreateTradeResult> {
   const openedAt = new Date(trade.openedAt);
 
   try {
-    const earlierTradesToday = await countEarlierTradesToday(openedAt);
+    const priorTradesToday = await countPriorTradesToday(openedAt);
     const brokenRules = getBrokenRules({
       slPips,
       lot: trade.lot,
-      earlierTradesToday,
+      priorTradesToday,
       tickedRuleIds: trade.tickedRuleIds,
     });
 
@@ -76,12 +76,12 @@ export async function createTrade(input: unknown): Promise<CreateTradeResult> {
   redirect("/"); // outside try/catch: redirect works by throwing
 }
 
-/** Live preview for the form: trades opened earlier on the same journal day. Read-only. */
-export async function getEarlierTradesToday(openedAtIso: unknown): Promise<EarlierTradesResult> {
+/** Live preview for the form: saved trades opened at or before this time on the same journal day. Read-only. */
+export async function getPriorTradesToday(openedAtIso: unknown): Promise<PriorTradesResult> {
   const parsed = z.iso.datetime().safeParse(openedAtIso);
   if (!parsed.success) return { ok: false };
   try {
-    return { ok: true, count: await countEarlierTradesToday(new Date(parsed.data)) };
+    return { ok: true, count: await countPriorTradesToday(new Date(parsed.data)) };
   } catch {
     return { ok: false };
   }

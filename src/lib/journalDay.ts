@@ -16,14 +16,17 @@ export function getJournalDay(date: Date): string {
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
-/** A day is at most 25 hours (DST fall-back), so this window always covers everything earlier on the same day. */
+/** A day is at most 25 hours (DST fall-back), so this window always covers everything before it on the same day. */
 export const SAME_DAY_LOOKBACK_MS = 25 * 60 * 60 * 1000;
 
-/** How many of the other trades were opened earlier than `openedAt` on the same journal day. */
-export function countEarlierSameDay(openedAt: Date, otherOpenedAts: readonly (Date | string)[]): number {
+/**
+ * How many already-saved trades were opened on the same journal day at or before `openedAt`.
+ * A trade saved with the exact same open time counts too.
+ */
+export function countPriorSameDay(openedAt: Date, otherOpenedAts: readonly (Date | string)[]): number {
   const day = getJournalDay(openedAt);
   return otherOpenedAts.filter((other) => {
     const d = new Date(other);
-    return d.getTime() < openedAt.getTime() && getJournalDay(d) === day;
+    return d.getTime() <= openedAt.getTime() && getJournalDay(d) === day;
   }).length;
 }

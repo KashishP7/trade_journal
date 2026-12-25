@@ -13,7 +13,7 @@ type EmotionId = (typeof emotions)[number]["id"];
 const LOT_DECIMALS = 2;
 const LOT_MAX = 9999.99;
 const NOTES_MAX_LENGTH = 2000;
-const SHORT_TEXT_MAX_LENGTH = 120; // one-line fields: setup note, entry type
+export const SHORT_TEXT_MAX_LENGTH = 120; // one-line fields: setup note, entry type, lesson
 
 function hasAtMostDecimals(value: number, decimals: number): boolean {
   const scaled = value * 10 ** decimals;
@@ -21,7 +21,7 @@ function hasAtMostDecimals(value: number, decimals: number): boolean {
 }
 
 /** Optional text: trimmed, and empty / missing / null all become null. */
-const optionalText = (label: string, max: number) =>
+export const optionalText = (label: string, max: number) =>
   z
     .string()
     .trim()
@@ -29,7 +29,7 @@ const optionalText = (label: string, max: number) =>
     .nullish()
     .transform((v) => (v ? v : null));
 
-const price = (label: string) =>
+export const price = (label: string) =>
   z
     .number({ error: `${label} must be a number` })
     .positive(`${label} must be greater than 0`)
