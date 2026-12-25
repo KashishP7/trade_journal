@@ -1,13 +1,14 @@
 "use client";
 
-import { useState, useSyncExternalStore, useTransition, type FormEvent, type ReactNode } from "react";
-import { emotions, entryTypes, risk, rules } from "@/config/trading";
+import { useEffect, useState, useSyncExternalStore, useTransition, type FormEvent, type ReactNode } from "react";
+import { emotions, risk, rules, setups } from "@/config/trading";
 import { checkSl, getPips, getTradePlan, type Direction, type SlStatus, type TradePlan } from "@/lib/calculations";
 import { formatPips, formatPrice, formatRr, formatUsd } from "@/lib/format";
-import { getBrokenRules, getRuleLabel, isAutoRuleBroken } from "@/lib/rules";
+import { getJournalDay } from "@/lib/journalDay";
+import { getBrokenRules, getRuleLabel, isAutoRuleBroken, type AutoRuleId } from "@/lib/rules";
 import { getSession, getSessionLabel } from "@/lib/session";
 import { card, primaryButton } from "../../ui";
-import { createTrade } from "./actions";
+import { createTrade, getEarlierTradesToday } from "./actions";
 
 // ---------- helpers ----------
 
@@ -37,6 +38,13 @@ function parseLocal(text: string): Date | null {
 const slStatusText: Record<SlStatus, string> = { ok: "OK", warning: "Warning", broken: "Broken" };
 const slStatusColor: Record<SlStatus, string> = { ok: "text-profit", warning: "text-warning", broken: "text-loss" };
 
+type AutoResult = { state: "pass" | "warning" | "broken" | "waiting" | "unknown"; detail?: string };
+
+/** Earlier trades that day, for the chosen time. `iso` says which time the answer is for. */
+type DayCount = { iso: string; count: number | null };
+
+const DAY_COUNT_DEBOUNCE_MS = 300;
+
 // ---------- the form only renders in the browser, so "now" is my local time ----------
 
 const noopSubscribe = () => () => {};
@@ -61,9 +69,12 @@ function TradeForm() {
   const [lot, setLot] = useState(String(risk.normalLot));
   const [openedAt, setOpenedAt] = useState(() => toLocalInputValue(new Date()));
   const [ticked, setTicked] = useState<string[]>([]);
-  const [entryType, setEntryType] = useState<string | null>(null);
+  const [setup, setSetup] = useState<string | null>(null);
+  const [setupNote, setSetupNote] = useState("");
+  const [entryType, setEntryType] = useState("");
   const [emotion, setEmotion] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
+  const [dayCount, setDayCount] = useState<DayCount | null>(null);
 
   const [formError, setFormError] = useState<{ message: string; errors?: string[] } | null>(null);
   const [saving, startSaving] = useTransition();
@@ -89,8 +100,55 @@ function TradeForm() {
 
   const slStatus = slPips !== null && !levelError ? checkSl(slPips) : null;
   const session = openedDate ? getSession(openedDate) : null;
+
+  // ---- trades already opened earlier that day (asked from the server, which re-checks on save) ----
+  const openedIso = openedDate ? openedDate.toISOString() : null;
+  useEffect(() => {
+    if (!openedIso) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      let count: number | null = null;
+      try {
+        const result = await getEarlierTradesToday(openedIso);
+        if (result.ok) count = result.count;
+      } catch {
+        // shown as "couldn't check"
+      }
+      if (!cancelled) setDayCount({ iso: openedIso, count });
+    }, DAY_COUNT_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [openedIso]);
+
+  const dayCountReady = dayCount !== null && dayCount.iso === openedIso;
+  const earlierTradesToday = dayCountReady ? dayCount.count : null;
+  const dayWord = openedDate && getJournalDay(openedDate) === getJournalDay(new Date()) ? "today" : "that day";
+
+  function autoResult(id: AutoRuleId): AutoResult {
+    if (id === "max_trades") {
+      if (!openedDate) return { state: "waiting" };
+      if (!dayCountReady) return { state: "waiting", detail: "Checking…" };
+      if (earlierTradesToday === null) return { state: "unknown", detail: "Couldn't check, rechecked on save" };
+      const detail = `Trade ${earlierTradesToday + 1} of ${risk.maxTradesPerDay} ${dayWord}`;
+      return { state: isAutoRuleBroken(id, { slPips: 0, lot: 0, earlierTradesToday }) ? "broken" : "pass", detail };
+    }
+    if (slPips === null || lotN === null || levelError) return { state: "waiting" };
+    const broken = isAutoRuleBroken(id, { slPips, lot: lotN, earlierTradesToday: 0 });
+    if (broken) return { state: "broken" };
+    return { state: id === "sl_limit" && slStatus === "warning" ? "warning" : "pass" };
+  }
+
   const brokenRules =
-    plan && lotN !== null ? getBrokenRules({ slPips: plan.slPips, lot: lotN, tickedRuleIds: ticked }) : null;
+    plan && lotN !== null && earlierTradesToday !== null
+      ? getBrokenRules({ slPips: plan.slPips, lot: lotN, earlierTradesToday, tickedRuleIds: ticked })
+      : null;
+  const verdictWaitingText = !plan
+    ? "Fill in direction, entry, SL, TP and lot to check your rules."
+    : !dayCountReady
+      ? `Checking trades ${dayWord}…`
+      : `Couldn't check trades ${dayWord}. The server checks all rules again when you save.`;
 
   // ---- save ----
   function missingFields(): string[] {
@@ -101,8 +159,7 @@ function TradeForm() {
     if (tpN === null) missing.push("take profit");
     if (lotN === null) missing.push("lot");
     if (!openedDate) missing.push("time opened");
-    if (!entryType) missing.push("entry type");
-    if (!emotion) missing.push("emotion");
+    if (!setup) missing.push("setup");
     return missing;
   }
 
@@ -119,7 +176,8 @@ function TradeForm() {
     }
     setFormError(null);
 
-    // Only raw inputs go to the server. It works out session, SL check and broken rules itself.
+    // Only raw inputs go to the server. It works out session, SL check, trades that day and broken rules itself.
+    // Empty optional fields are turned into null by the server's validation.
     const payload = {
       direction,
       entry: entryN,
@@ -127,6 +185,8 @@ function TradeForm() {
       takeProfit: tpN,
       lot: lotN,
       openedAt: openedDate!.toISOString(), // saved as UTC
+      setup,
+      setupNote,
       entryType,
       emotion,
       tickedRuleIds: ticked,
@@ -195,18 +255,7 @@ function TradeForm() {
             {rules.map((rule) => (
               <li key={rule.id} className="py-3 first:pt-0 last:pb-0">
                 {rule.check === "auto" ? (
-                  <AutoRuleRow
-                    label={rule.label}
-                    result={
-                      slPips === null || lotN === null || levelError
-                        ? null
-                        : rule.id === "sl_limit" && slStatus === "warning"
-                          ? "warning"
-                          : isAutoRuleBroken(rule.id, { slPips, lot: lotN })
-                            ? "broken"
-                            : "pass"
-                    }
-                  />
+                  <AutoRuleRow label={rule.label} result={autoResult(rule.id)} />
                 ) : (
                   <label className="flex cursor-pointer items-start gap-3 text-sm">
                     <input
@@ -224,13 +273,31 @@ function TradeForm() {
         </Section>
 
         <Section title="Context">
+          <ChoiceGroup legend="Setup" options={setups} value={setup} onChange={setSetup} />
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <TextField
+              id="setupNote"
+              label="Setup note (optional)"
+              placeholder="15M level, swept the low first"
+              value={setupNote}
+              onChange={setSetupNote}
+            />
+            <TextField
+              id="entryType"
+              label="Entry type (optional)"
+              placeholder="5M engulfing"
+              value={entryType}
+              onChange={setEntryType}
+            />
+          </div>
+
           <ChoiceGroup
-            legend="Entry type"
-            options={entryTypes}
-            value={entryType}
-            onChange={setEntryType}
+            legend="Emotion before (optional, tap again to clear)"
+            options={emotions}
+            value={emotion}
+            onChange={(id) => setEmotion((current) => (current === id ? null : id))}
           />
-          <ChoiceGroup legend="Emotion before" options={emotions} value={emotion} onChange={setEmotion} />
 
           <details className="group rounded-xl border border-line">
             <summary className="flex cursor-pointer list-none items-center justify-between rounded-xl px-4 py-3 text-sm text-muted transition-colors hover:text-fg">
@@ -282,7 +349,7 @@ function TradeForm() {
           </SmallStat>
         </dl>
 
-        <Verdict brokenRules={brokenRules} />
+        <Verdict brokenRules={brokenRules} waitingText={verdictWaitingText} />
 
         {formError && (
           <div role="alert" className="rounded-xl border border-loss/40 bg-loss/10 px-4 py-3 text-sm text-loss">
@@ -355,6 +422,38 @@ function NumberField({
   );
 }
 
+const SHORT_TEXT_MAX_LENGTH = 120; // matches the server's limit for one-line fields
+
+function TextField({
+  id,
+  label,
+  placeholder,
+  value,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  placeholder: string;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div>
+      <Label htmlFor={id}>{label}</Label>
+      <input
+        id={id}
+        type="text"
+        autoComplete="off"
+        maxLength={SHORT_TEXT_MAX_LENGTH}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={inputClass}
+      />
+    </div>
+  );
+}
+
 function ChoiceGroup({
   legend,
   options,
@@ -394,16 +493,37 @@ function ChoiceGroup({
   );
 }
 
-function AutoRuleRow({ label, result }: { label: string; result: "pass" | "warning" | "broken" | null }) {
-  const text = { pass: "Pass", warning: "Pass · warning", broken: "Broken" };
-  const color = { pass: "text-profit", warning: "text-warning", broken: "text-loss" };
+function AutoRuleRow({ label, result }: { label: string; result: AutoResult }) {
+  const text = {
+    pass: "Pass",
+    warning: "Pass · warning",
+    broken: "Broken",
+    waiting: "Waiting for numbers",
+    unknown: "Unknown",
+  };
+  const color = {
+    pass: "text-profit",
+    warning: "text-warning",
+    broken: "text-loss",
+    waiting: "text-muted",
+    unknown: "text-muted",
+  };
   return (
     <div className="flex items-start justify-between gap-3 text-sm">
       <span>
         {label} <span className="text-xs text-muted">(auto)</span>
       </span>
-      <span className={`shrink-0 font-medium ${result ? color[result] : "text-muted"}`}>
-        {result ? text[result] : "Waiting for numbers"}
+      <span className="shrink-0 text-right">
+        {result.detail && result.state === "waiting" ? (
+          <span className="text-muted">{result.detail}</span>
+        ) : (
+          <>
+            <span className={`font-medium ${color[result.state]}`}>{text[result.state]}</span>
+            {result.detail && (
+              <span className="mt-0.5 block font-mono text-xs text-muted tabular-nums">{result.detail}</span>
+            )}
+          </>
+        )}
       </span>
     </div>
   );
@@ -427,13 +547,9 @@ function SmallStat({ label, children, mono = true }: { label: string; children: 
   );
 }
 
-function Verdict({ brokenRules }: { brokenRules: string[] | null }) {
+function Verdict({ brokenRules, waitingText }: { brokenRules: string[] | null; waitingText: string }) {
   if (brokenRules === null) {
-    return (
-      <p className="rounded-xl border border-line px-4 py-3 text-sm text-muted">
-        Fill in direction, entry, SL, TP and lot to check your rules.
-      </p>
-    );
+    return <p className="rounded-xl border border-line px-4 py-3 text-sm text-muted">{waitingText}</p>;
   }
   if (brokenRules.length === 0) {
     return (

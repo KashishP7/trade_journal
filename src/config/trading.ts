@@ -15,25 +15,42 @@ export const risk = {
   partialAtR: 1,
   partialFraction: 0.5,
   tiltLossLimit: 2, // losses in one day before the tilt guard kicks in
+  maxTradesPerDay: 2,
 } as const;
+
+// My trading day runs on Toronto time (daylight saving handled by the time zone).
+export const journalTimeZone = "America/Toronto";
 
 // "auto"   = the app checks it from the numbers
 // "manual" = I tick it honestly
 export const rules = [
   { id: "sl_limit", label: "SL is within my pip limit", check: "auto" },
   { id: "normal_size", label: "Lot is not above my normal size", check: "auto" },
-  { id: "not_1m_only", label: "Setup is not based only on 1M structure", check: "manual" },
-  { id: "choch_two_closes", label: "If I used a CHOCH, two candles closed beyond the level", check: "manual" },
-  { id: "valid_entry", label: "Confirmation candle, or direct entry with confluence and a small SL", check: "manual" },
-  { id: "focused", label: "Not driving, not at work", check: "manual" },
+  { id: "max_trades", label: `Max ${risk.maxTradesPerDay} trades a day`, check: "auto" },
+  { id: "with_direction", label: "With the 1H/15M direction, not mid-range", check: "manual" },
+  { id: "level_marked", label: "Level was marked before the session", check: "manual" },
+  { id: "valid_entry", label: "Confirmation candle closed, or direct entry with confluence and a small SL", check: "manual" },
+  { id: "stop_placement", label: "Stop is beyond the wick or structure", check: "manual" },
+  {
+    id: "not_chasing",
+    label: "Not chasing: no breakout candle, late entry, or re-entry right after a stop-out",
+    check: "manual",
+  },
+  {
+    id: "focused",
+    label: "Focused: not driving, no news candle. At work only on a break with SL and TP set",
+    check: "manual",
+  },
 ] as const;
 
 export type RuleId = (typeof rules)[number]["id"];
 
-export const entryTypes = [
-  { id: "confirmation_1m", label: "1M confirmation" },
-  { id: "confirmation_5m", label: "5M confirmation" },
-  { id: "direct", label: "Direct entry" },
+export const setups = [
+  { id: "sbr_rbs", label: "SBR/RBS" },
+  { id: "qml", label: "QML" },
+  { id: "double_top_bottom", label: "Double top/bottom" },
+  { id: "tjl", label: "TJL1/TJL2" },
+  { id: "other", label: "Other" },
 ] as const;
 
 export const emotions = [

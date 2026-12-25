@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { connection } from "next/server";
-import { emotions } from "@/config/trading";
+import { emotions, setups } from "@/config/trading";
 import { getTradePlan, type Direction } from "@/lib/calculations";
 import { formatLot, formatPips, formatPrice, formatRr } from "@/lib/format";
 import { getSessionLabel } from "@/lib/session";
@@ -17,7 +17,8 @@ type TradeRow = {
   take_profit: number;
   lot: number;
   session: string;
-  emotion_before: string;
+  setup: string | null; // null on trades logged before setups existed
+  emotion_before: string | null;
   is_valid: boolean;
   status: "open" | "closed";
 };
@@ -28,7 +29,7 @@ async function loadTrades(): Promise<{ ok: true; trades: TradeView[] } | { ok: f
   try {
     const { data, error } = await getSupabase()
       .from("trades")
-      .select("id, opened_at, direction, entry, stop_loss, take_profit, lot, session, emotion_before, is_valid, status")
+      .select("id, opened_at, direction, entry, stop_loss, take_profit, lot, session, setup, emotion_before, is_valid, status")
       .order("opened_at", { ascending: false })
       .order("created_at", { ascending: false });
     if (error) return { ok: false, message: error.message };
@@ -61,7 +62,9 @@ async function loadTrades(): Promise<{ ok: true; trades: TradeView[] } | { ok: f
   }
 }
 
-const emotionLabel = (id: string) => emotions.find((e) => e.id === id)?.label ?? id;
+// Missing values show a dash; ids no longer in config show as saved.
+const emotionLabel = (id: string | null) => (id ? (emotions.find((e) => e.id === id)?.label ?? id) : "—");
+const setupLabel = (id: string | null) => (id ? (setups.find((x) => x.id === id)?.label ?? id) : "—");
 const directionLabel = (d: Direction) => (d === "long" ? "Long" : "Short");
 const num = (v: number | null, f: (n: number) => string) => (v === null ? "—" : f(v));
 
@@ -132,6 +135,7 @@ function TradesTable({ trades }: { trades: TradeView[] }) {
             <th className={thNum}>SL pips</th>
             <th className={thNum}>RR</th>
             <th className={th}>Session</th>
+            <th className={th}>Setup</th>
             <th className={th}>Emotion</th>
             <th className={th}>Status</th>
           </tr>
@@ -153,6 +157,9 @@ function TradesTable({ trades }: { trades: TradeView[] }) {
               <td className={tdNum}>{num(t.rr, formatRr)}</td>
               <td className={td}>
                 <span className={neutralBadge}>{getSessionLabel(t.session)}</span>
+              </td>
+              <td className={td}>
+                {t.setup ? <span className={neutralBadge}>{setupLabel(t.setup)}</span> : <span className="text-muted">—</span>}
               </td>
               <td className={td}>{emotionLabel(t.emotion_before)}</td>
               <td className={td}>
@@ -178,7 +185,7 @@ function TradeCards({ trades }: { trades: TradeView[] }) {
               <span className={neutralBadge}>{directionLabel(t.direction)}</span>
               <span className={neutralBadge}>{getSessionLabel(t.session)}</span>
             </div>
-            <p className="text-xs text-muted">
+            <p className="shrink-0 text-xs text-muted">
               <LocalTime iso={t.opened_at} />
             </p>
           </div>
@@ -193,7 +200,11 @@ function TradeCards({ trades }: { trades: TradeView[] }) {
           </dl>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-            <p className="text-sm text-muted">{emotionLabel(t.emotion_before)}</p>
+            <p className="text-sm text-muted">
+              <span className="text-xs">Setup</span> {setupLabel(t.setup)}
+              <span className="mx-2 text-line">·</span>
+              <span className="text-xs">Emotion</span> {emotionLabel(t.emotion_before)}
+            </p>
             <div className="flex gap-1.5">
               <StatusBadges trade={t} />
             </div>

@@ -2,18 +2,21 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { z } from "zod";
 import { instrument } from "@/config/trading";
 import { getTradePlan } from "@/lib/calculations";
 import { getBrokenRules } from "@/lib/rules";
 import { getSession } from "@/lib/session";
 import { getSupabase } from "@/lib/supabase";
 import { tradeInputSchema } from "@/lib/tradeInput";
+import { countEarlierTradesToday } from "@/lib/tradesToday";
 
 export type CreateTradeResult = { ok: false; message: string; errors?: string[] };
+export type EarlierTradesResult = { ok: true; count: number } | { ok: false };
 
 /**
- * Saves a new trade. Everything derived (session, SL pips, broken rules) is recalculated
- * here from the raw inputs, so nothing the browser claims about them is trusted.
+ * Saves a new trade. Everything derived (session, SL pips, trades that day, broken rules) is
+ * recalculated here from the raw inputs, so nothing the browser claims about them is trusted.
  * On success it redirects home; on failure it returns a message and the form keeps its values.
  */
 export async function createTrade(input: unknown): Promise<CreateTradeResult> {
@@ -36,9 +39,16 @@ export async function createTrade(input: unknown): Promise<CreateTradeResult> {
   }
 
   const openedAt = new Date(trade.openedAt);
-  const brokenRules = getBrokenRules({ slPips, lot: trade.lot, tickedRuleIds: trade.tickedRuleIds });
 
   try {
+    const earlierTradesToday = await countEarlierTradesToday(openedAt);
+    const brokenRules = getBrokenRules({
+      slPips,
+      lot: trade.lot,
+      earlierTradesToday,
+      tickedRuleIds: trade.tickedRuleIds,
+    });
+
     const { error } = await getSupabase()
       .from("trades")
       .insert({
@@ -50,6 +60,8 @@ export async function createTrade(input: unknown): Promise<CreateTradeResult> {
         stop_loss: trade.stopLoss,
         take_profit: trade.takeProfit,
         lot: trade.lot,
+        setup: trade.setup,
+        setup_note: trade.setupNote,
         entry_type: trade.entryType,
         emotion_before: trade.emotion,
         broken_rules: brokenRules,
@@ -62,4 +74,15 @@ export async function createTrade(input: unknown): Promise<CreateTradeResult> {
 
   revalidatePath("/");
   redirect("/"); // outside try/catch: redirect works by throwing
+}
+
+/** Live preview for the form: trades opened earlier on the same journal day. Read-only. */
+export async function getEarlierTradesToday(openedAtIso: unknown): Promise<EarlierTradesResult> {
+  const parsed = z.iso.datetime().safeParse(openedAtIso);
+  if (!parsed.success) return { ok: false };
+  try {
+    return { ok: true, count: await countEarlierTradesToday(new Date(parsed.data)) };
+  } catch {
+    return { ok: false };
+  }
 }
